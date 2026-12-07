@@ -476,3 +476,19 @@ async def test_cookies_upload(env, monkeypatch):
     assert oct(os.stat(env.music.cookies).st_mode)[-3:] == "600"
     assert env.s.of("DeleteMessage")
     assert "Куки сохранены" in env.s.of("SendMessage")[-1].text
+
+
+
+async def test_unchecked_link_shown_once(env):
+    await env.click(OWNER, "a:sub:add", OWNER, 1)
+    await env.send(msg(OWNER, OWNER, "Канал клиента - https://t.me/+AbCdEf"))
+    rows = await env.db.subs()
+    assert len(rows) == 1 and not rows[0]["checked"] and rows[0]["title"] == "Канал клиента"
+    await env.click(OWNER, "a:sub:on", OWNER, 1)
+    await env.send(msg(USER, USER, "низнайк асха"))
+    assert env.s.of("SendMessage")[-1].reply_markup.inline_keyboard[0][0].url == "https://t.me/+AbCdEf"
+    await env.click(USER, "sub:check", USER, 1)
+    assert "Спасибо" in env.s.of("EditMessageText")[-1].text
+    subs._ok.clear()
+    await env.send(msg(USER, USER, "низнайк асха"))
+    assert audios(env, USER)

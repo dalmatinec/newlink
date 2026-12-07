@@ -2,6 +2,9 @@
 
 Чтобы проверять подписчиков канала, бот должен быть в нём админом. Если проверить не получается
 (бота сняли с админки), человека не блокируем: из-за ошибки настройки бот не должен перестать работать.
+
+Каналы клиентов часто даются просто ссылкой, без админки для бота. Такие ссылки показываются один раз:
+после кнопки Проверить человек их больше не видит.
 """
 
 from __future__ import annotations
@@ -29,7 +32,13 @@ async def missing(bot: Bot, db: Database, user_id: int, fresh: bool = False) -> 
     if not fresh and time.time() - _ok.get(user_id, 0) < OK_FOR:
         return []
     out = []
+    seen = await db.sub_seen(user_id)
+    unchecked = []
     for sub in await db.subs():
+        if not sub["checked"]:
+            if sub["chat_id"] not in seen:
+                unchecked.append(sub)
+            continue
         try:
             member = await bot.get_chat_member(sub["chat_id"], user_id)
         except (TelegramBadRequest, TelegramForbiddenError) as exc:
@@ -38,6 +47,10 @@ async def missing(bot: Bot, db: Database, user_id: int, fresh: bool = False) -> 
         if member.status in ("left", "kicked") or (member.status == "restricted"
                                                    and not getattr(member, "is_member", True)):
             out.append(sub)
+    if fresh and unchecked:          # нажал Проверить: ссылки без проверки считаем выполненными
+        await db.mark_sub_seen(user_id, [s["chat_id"] for s in unchecked])
+    elif unchecked:
+        out += unchecked
     if not out:
         _ok[user_id] = time.time()
     return out

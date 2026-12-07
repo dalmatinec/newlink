@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
@@ -15,7 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot import posts
 from bot.broadcast import Broadcast
 from bot.db import DEFAULT_WELCOME, Database
-from bot.music import MusicError, cleanup
+from bot.music import MusicError, cleanup, deno_path
 from bot.service import Finder
 
 router = Router(name="admin")
@@ -358,8 +359,10 @@ async def subs_screen(target, db: Database, note: str = "") -> None:
     lines = [f"{note}📢 <b>Обязательная подписка</b>", "",
              f"Статус: <b>{'включена' if on else 'выключена'}</b>",
              f"Где проверять: <b>{'в личке и в чатах' if groups else 'только в личке'}</b>", ""]
-    lines += [f"• {esc(r['title'] or str(r['chat_id']))}" for r in rows] or ["Каналов пока нет."]
-    lines += ["", "Бот должен быть админом в каждом канале, иначе он не сможет проверить подписку."]
+    lines += [f"• {esc(r['title'] or str(r['chat_id']))}" + ("" if r["checked"] else " (без проверки)")
+              for r in rows] or ["Каналов пока нет."]
+    lines += ["", "Где бот админ, подписка проверяется. Ссылки без проверки человек видит один раз, "
+                  "до нажатия Проверить."]
     buttons = [[("🔴 Выключить" if on else "🟢 Включить", "a:sub:on"),
                 (f"💬 В чатах: {'да' if groups else 'нет'}", "a:sub:groups")]]
     buttons += [[(f"❌ {r['title'] or r['chat_id']}"[:40], f"a:sub:del:{r['chat_id']}")] for r in rows]
@@ -393,36 +396,70 @@ async def cb_sub_del(cb: CallbackQuery, db: Database) -> None:
 @router.callback_query(F.data == "a:sub:add")
 async def cb_sub_add(cb: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(A.sub_add)
-    await show(cb, "➕ Сделайте бота админом канала, затем перешлите сюда любой пост из канала "
-                   "или отправьте его @username.", kb([[("Отмена", "a:subs")]]))
+    await show(cb, "➕ Отправьте ссылку на канал или чат. Можно с названием для кнопки:\n"
+                   "<code>Канал клиента - https://t.me/channel</code>\n\n"
+                   "Если бот админ в канале, подписка будет проверяться. Для своего канала можно просто переслать "
+                   "сюда любой пост из него.", kb([[("Отмена", "a:subs")]]))
+
+
+def _parse_link(text: str) -> tuple[str, str]:
+    """(название, ссылка) из «Название - ссылка», «@name» или «t.me/...»."""
+    text = text.strip()
+    m = re.match(r"^(.+?)\s+[-—–]\s+(\S+)$", text)
+    title, link = (m.group(1).strip(), m.group(2)) if m else ("", text)
+    if link.startswith("@"):
+        link = "https://t.me/" + link[1:]
+    elif link.startswith("t.me/"):
+        link = "https://" + link
+    return title, link
+
+
+async def _checkable(bot: Bot, ref: int | str):
+    """Чат, если бот в нём админ и может проверять подписку, иначе None."""
+    try:
+        chat = await bot.get_chat(ref)
+        me = await bot.get_chat_member(chat.id, bot.id)
+    except TelegramBadRequest:
+        return None
+    return chat if me.status in ("administrator", "creator") else None
 
 
 @router.message(A.sub_add)
 async def on_sub_add(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
     origin = message.forward_origin
-    try:
-        if origin is not None and getattr(origin, "chat", None):
-            chat = await bot.get_chat(origin.chat.id)
-        elif message.text and message.text.strip().lstrip("@").replace("https://t.me/", ""):
-            name = message.text.strip().replace("https://t.me/", "").lstrip("@").split("/")[0]
-            chat = await bot.get_chat("@" + name)
-        else:
-            return await message.answer("Перешлите пост из канала или отправьте @username.")
-        me = await bot.get_chat_member(chat.id, bot.id)
-    except TelegramBadRequest:
-        return await message.answer("Не вижу этот канал. Добавьте бота админом и попробуйте ещё раз.")
-    if me.status not in ("administrator", "creator"):
-        return await message.answer("Бот не админ в этом канале. Назначьте его админом и попробуйте ещё раз.")
+    if origin is not None and getattr(origin, "chat", None):
+        chat = await _checkable(bot, origin.chat.id)
+        if chat is None:
+            if not origin.chat.username:
+                return await message.answer("Бот не админ в этом канале. Назначьте его админом или отправьте ссылку.")
+            await db.add_sub(None, origin.chat.title or origin.chat.username,
+                             f"https://t.me/{origin.chat.username}", checked=False)
+            await state.clear()
+            return await subs_screen(message, db, "✅ Добавлен без проверки (бот не админ)\n\n")
+        title, link = chat.title or "", ""
+    else:
+        if not message.text:
+            return await message.answer("Отправьте ссылку на канал или перешлите пост из него.")
+        title, link = _parse_link(message.text)
+        if not re.match(r"^https?://t\.me/\S+$", link):
+            return await message.answer("Это не похоже на ссылку Telegram. Пример: https://t.me/channel")
+        name = link.split("t.me/", 1)[1].split("/")[0]
+        chat = None if name.startswith("+") or name == "joinchat" else await _checkable(bot, "@" + name)
+        if chat is None:
+            await db.add_sub(None, title or name.lstrip("+") or "Канал", link, checked=False)
+            await state.clear()
+            return await subs_screen(message, db, "✅ Добавлено без проверки\n\n")
+        title = title or chat.title or ""
     if chat.username:
         link = f"https://t.me/{chat.username}"
-    else:
+    elif not link or "/+" not in link:
         try:
             link = (await bot.create_chat_invite_link(chat.id, name="Обязательная подписка")).invite_link
         except TelegramBadRequest:
             return await message.answer("Канал закрытый, а у бота нет права приглашать. Дайте это право и повторите.")
-    await db.add_sub(chat.id, chat.title or chat.username or str(chat.id), link)
+    await db.add_sub(chat.id, title or str(chat.id), link, checked=True)
     await state.clear()
-    await subs_screen(message, db, "✅ Канал добавлен\n\n")
+    await subs_screen(message, db, "✅ Канал добавлен, подписка проверяется\n\n")
 
 
 # ---------- куки YouTube ----------
@@ -442,11 +479,13 @@ COOKIES_HELP = (
 async def cookies_screen(target, finder: Finder, note: str = "") -> None:
     m = finder.music
     status = "загружены" if m.has_cookies() else "нет"
-    yt = "просит войти, бот ищет на SoundCloud" if m.youtube_blocked() else "работает"
+    yt = "не отдаёт треки, бот ищет на SoundCloud" if m.youtube_blocked() else "без ошибок"
+    js = "есть" if deno_path() else "нет, обновите бота"
     rows = [[("📤 Загрузить", "a:ck:up"), ("🧪 Проверить", "a:ck:test")]]
     if m.has_cookies():
         rows.append([("🗑 Удалить куки", "a:ck:del")])
-    await show(target, f"{note}🍪 <b>Куки YouTube</b>\n\nКуки: <b>{status}</b>\nYouTube: <b>{yt}</b>\n\n{COOKIES_HELP}",
+    await show(target, f"{note}🍪 <b>Куки YouTube</b>\n\nКуки: <b>{status}</b>\nJS-движок: <b>{js}</b>\n"
+               f"YouTube: <b>{yt}</b>\n\n{COOKIES_HELP}",
                kb(rows + [[BACK]]))
 
 

@@ -52,9 +52,15 @@ CREATE TABLE IF NOT EXISTS searches (
 CREATE INDEX IF NOT EXISTS searches_created ON searches(created);
 CREATE INDEX IF NOT EXISTS searches_msg ON searches(chat_id, msg_id);
 CREATE TABLE IF NOT EXISTS subs (                   -- обязательная подписка: каналы и чаты
-    chat_id  INTEGER PRIMARY KEY,
+    chat_id  INTEGER PRIMARY KEY,                   -- у ссылок без проверки условный номер > 9e12
     title    TEXT NOT NULL DEFAULT '',
-    link     TEXT NOT NULL
+    link     TEXT NOT NULL,
+    checked  INTEGER NOT NULL DEFAULT 1             -- 0: бот не админ, подписку проверить нельзя
+);
+CREATE TABLE IF NOT EXISTS sub_seen (               -- кто уже нажал Проверить для ссылок без проверки
+    user_id  INTEGER NOT NULL,
+    chat_id  INTEGER NOT NULL,
+    PRIMARY KEY (user_id, chat_id)
 );
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
@@ -89,6 +95,10 @@ class Database:
         self.conn.row_factory = aiosqlite.Row
         await self.conn.execute("PRAGMA journal_mode=WAL")
         await self.conn.executescript(SCHEMA)
+        try:   # база от прошлой версии
+            await self.conn.execute("ALTER TABLE subs ADD COLUMN checked INTEGER NOT NULL DEFAULT 1")
+        except aiosqlite.OperationalError:
+            pass
         await self.conn.commit()
         async with self.conn.execute("SELECT key, value FROM settings") as cur:
             for row in await cur.fetchall():
@@ -235,11 +245,24 @@ class Database:
     async def subs(self) -> list:
         return await self._all("SELECT * FROM subs ORDER BY rowid")
 
-    async def add_sub(self, chat_id: int, title: str, link: str) -> None:
-        await self._run("INSERT OR REPLACE INTO subs(chat_id, title, link) VALUES(?, ?, ?)", (chat_id, title, link))
+    async def add_sub(self, chat_id: int | None, title: str, link: str, checked: bool = True) -> None:
+        if chat_id is None:     # ссылка без проверки: условный номер, с настоящими ID чатов не пересекается
+            row = await self._one("SELECT MAX(chat_id) FROM subs")
+            chat_id = max(9_000_000_000_000, (row[0] or 0) + 1)
+        await self._run("INSERT OR REPLACE INTO subs(chat_id, title, link, checked) VALUES(?, ?, ?, ?)",
+                        (chat_id, title, link, int(checked)))
 
     async def del_sub(self, chat_id: int) -> None:
         await self._run("DELETE FROM subs WHERE chat_id=?", (chat_id,))
+        await self._run("DELETE FROM sub_seen WHERE chat_id=?", (chat_id,))
+
+    async def sub_seen(self, user_id: int) -> set[int]:
+        return {r[0] for r in await self._all("SELECT chat_id FROM sub_seen WHERE user_id=?", (user_id,))}
+
+    async def mark_sub_seen(self, user_id: int, chat_ids: list[int]) -> None:
+        await self.conn.executemany("INSERT OR IGNORE INTO sub_seen(user_id, chat_id) VALUES(?, ?)",
+                                    [(user_id, c) for c in chat_ids])
+        await self.conn.commit()
 
     # ---------- статистика ----------
 

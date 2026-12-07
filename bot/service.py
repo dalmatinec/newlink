@@ -66,7 +66,8 @@ class Finder:
         try:
             return await self._send_first(bot, chat_id, cands, reply_to, markup, group)
         except MusicError:
-            if not (query and self.music.youtube_blocked() and any(c["id"].startswith("yt:") for c in cands)):
+            # YouTube не отдал ни один вариант: пробуем SoundCloud, какой бы ни была причина
+            if not (query and any(c["id"].startswith("yt:") for c in cands[:TRIES])):
                 raise
         sc = await self.music.search_soundcloud(query)
         if not sc:

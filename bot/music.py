@@ -11,7 +11,9 @@ import glob
 import logging
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
 from dataclasses import dataclass
 
@@ -47,6 +49,12 @@ class Downloaded:
     duration: int
 
 
+def deno_path() -> str | None:
+    """deno ставится pip-пакетом в .venv/bin, которой нет в PATH сервиса, поэтому ищем и там."""
+    local = os.path.join(os.path.dirname(sys.executable), "deno")
+    return local if os.path.exists(local) else shutil.which("deno")
+
+
 class Music:
     def __init__(self, tmp_dir: str, cookies: str | None = None, max_minutes: int = 15, downloads: int = 2):
         self.tmp = tmp_dir
@@ -56,6 +64,7 @@ class Music:
         self._sem: asyncio.Semaphore | None = None
         self.yt_blocked_until = 0.0     # YouTube попросил войти: какое-то время ищем сразу на SoundCloud
         self.block_news = False          # владельцам ещё не сообщили о блокировке
+        self.block_reason = ""
 
     def youtube_blocked(self) -> bool:
         return time.time() < self.yt_blocked_until
@@ -74,6 +83,9 @@ class Music:
                 "noprogress": True, "retries": 2, "logger": _QuietLogger()}
         if self.cookies and os.path.exists(self.cookies):
             opts["cookiefile"] = self.cookies
+        deno = deno_path()
+        if deno:
+            opts["js_runtimes"] = {"deno": {"path": deno}}
         opts.update(extra)
         return opts
 
@@ -150,11 +162,12 @@ class Music:
         except Exception as exc:
             cleanup(base)
             reason = _short(exc)
-            if cand["id"].startswith("yt:") and reason.startswith("YouTube просит"):
+            if cand["id"].startswith("yt:") and reason.startswith("YouTube "):
                 if not self.youtube_blocked():
                     self.block_news = True
+                    self.block_reason = reason
                 self.yt_blocked_until = time.time() + 1800
-                log.warning("YouTube требует вход, 30 минут ищу на SoundCloud. Помогут куки: COOKIES_FILE")
+                log.warning("%s. 30 минут ищу на SoundCloud", reason)
             raise MusicError(reason) from exc
         audio = next((p for p in glob.glob(base + ".*") if p.endswith((".m4a", ".mp3"))), None)
         if not audio or os.path.getsize(audio) > MAX_BYTES:
@@ -236,5 +249,8 @@ def fmt_duration(seconds: int) -> str:
 def _short(exc: Exception) -> str:
     text = str(exc).replace("\n", " ")
     if "Sign in to confirm" in text or "not a bot" in text:
-        return "YouTube просит войти в аккаунт: нужны куки (COOKIES_FILE)"
+        return "YouTube просит войти в аккаунт: нужны куки"
+    if "Requested format is not available" in text:
+        return ("YouTube не отдал звук: нет JS-движка deno" if not deno_path()
+                else "YouTube не отдал звук: возможно, устарели куки или yt-dlp")
     return text[:200]
