@@ -72,6 +72,7 @@ class FakeMusic:
         self.downloads = 0
         self.searches = 0
         self.yt_fails = False
+        self.block_news = False
         self.results = {
             "низнайк асха": [
                 {"id": "yt:aaa", "url": "u1", "title": "Асха", "performer": "Низнайк", "duration": 217},
@@ -93,6 +94,7 @@ class FakeMusic:
 
     async def download(self, cand: dict) -> Downloaded:
         if cand["id"].startswith("yt:") and self.yt_fails:
+            self.block_news = not self.blocked
             self.blocked = True
             raise MusicError("YouTube просит войти в аккаунт")
         self.downloads += 1
@@ -365,3 +367,5 @@ async def test_youtube_blocked_falls_back_to_soundcloud(env):
     assert await env.db.track("sc:1") is not None
     row = await env.db._one("SELECT * FROM searches ORDER BY id DESC")
     assert row["found"] == 1 and '"sc:1"' in row["results"]
+    alerts = [m for m in env.s.of("SendMessage") if m.chat_id == OWNER and "YouTube перестал" in m.text]
+    assert len(alerts) == 1

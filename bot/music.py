@@ -55,6 +55,7 @@ class Music:
         self._downloads = downloads
         self._sem: asyncio.Semaphore | None = None
         self.yt_blocked_until = 0.0     # YouTube попросил войти: какое-то время ищем сразу на SoundCloud
+        self.block_news = False          # владельцам ещё не сообщили о блокировке
 
     def youtube_blocked(self) -> bool:
         return time.time() < self.yt_blocked_until
@@ -147,6 +148,8 @@ class Music:
             cleanup(base)
             reason = _short(exc)
             if cand["id"].startswith("yt:") and reason.startswith("YouTube просит"):
+                if not self.youtube_blocked():
+                    self.block_news = True
                 self.yt_blocked_until = time.time() + 1800
                 log.warning("YouTube требует вход, 30 минут ищу на SoundCloud. Помогут куки: COOKIES_FILE")
             raise MusicError(reason) from exc

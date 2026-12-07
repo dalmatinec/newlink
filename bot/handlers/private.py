@@ -40,7 +40,7 @@ async def cmd_start(message: Message, command: CommandObject, db: Database, conf
 
 
 @router.message(F.text & ~F.text.startswith("/"))
-async def on_text(message: Message, bot: Bot, db: Database, finder: Finder) -> None:
+async def on_text(message: Message, bot: Bot, db: Database, finder: Finder, config: Config) -> None:
     u = message.from_user
     row = await db.touch_user(u.id, u.username or "", u.full_name, started=True)
     if row["banned"]:
@@ -52,4 +52,4 @@ async def on_text(message: Message, bot: Bot, db: Database, finder: Finder) -> N
     refusal = await check_limits(message, db, group=False)
     if refusal:
         return await message.answer(refusal)
-    await run_search(message, query, True, bot, db, finder)
+    await run_search(message, query, True, bot, db, finder, config.owner_ids)

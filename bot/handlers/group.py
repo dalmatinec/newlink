@@ -118,7 +118,7 @@ async def cmd_ban(message: Message, command: CommandObject, bot: Bot, db: Databa
 # ---------- поиск ----------
 
 @router.message(F.text)
-async def on_text(message: Message, bot: Bot, db: Database, finder: Finder) -> None:
+async def on_text(message: Message, bot: Bot, db: Database, finder: Finder, config: Config) -> None:
     user = message.from_user
     if not user or user.is_bot or message.sender_chat:
         return
@@ -140,7 +140,7 @@ async def on_text(message: Message, bot: Bot, db: Database, finder: Finder) -> N
             note = await _say(message, refusal)
             later(delete_later(bot, note.chat.id, note.message_id, 10))
         return
-    await run_search(message, trig.query, trig.strict, bot, db, finder)
+    await run_search(message, trig.query, trig.strict, bot, db, finder, config.owner_ids)
 
 
 async def _gate(message: Message, bot: Bot, username: str) -> None:

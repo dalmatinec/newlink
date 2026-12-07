@@ -70,7 +70,8 @@ async def _react(bot: Bot, message: Message, emoji: str | None) -> None:
                                        [ReactionTypeEmoji(emoji=emoji)] if emoji else [])
 
 
-async def run_search(message: Message, query: str, strict: bool, bot: Bot, db: Database, finder: Finder) -> None:
+async def run_search(message: Message, query: str, strict: bool, bot: Bot, db: Database, finder: Finder,
+                     owners: frozenset[int] = frozenset()) -> None:
     group = message.chat.type != "private"
     uid = message.from_user.id
     _last[uid] = time.time()
@@ -104,6 +105,20 @@ async def run_search(message: Message, query: str, strict: bool, bot: Bot, db: D
         status.cancel()
         if group:
             await _react(bot, message, None)
+        await _report_block(bot, finder, owners)
+
+
+async def _report_block(bot: Bot, finder: Finder, owners: frozenset[int]) -> None:
+    """Куки протухли или YouTube заблокировал сервер: бот работает через SoundCloud, владельцам сообщаем один раз."""
+    music = finder.music
+    if not getattr(music, "block_news", False):
+        return
+    music.block_news = False
+    text = ("⚠️ YouTube перестал отдавать треки и просит войти в аккаунт. Бот пока ищет на SoundCloud.\n\n"
+            "Обновите куки запасного аккаунта в файле из COOKIES_FILE и перезапустите бота.")
+    for owner in owners:
+        with contextlib.suppress(Exception):
+            await bot.send_message(owner, text)
 
 
 async def _reply(message: Message, text: str, group: bool) -> None:
