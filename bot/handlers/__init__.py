@@ -1,6 +1,6 @@
 from aiogram import F, Router
 
-from bot.handlers import admin, group, private, search
+from bot.handlers import admin, group, inline, private, search
 
 _root: Router | None = None
 
@@ -15,6 +15,7 @@ def build_router(owner_ids: frozenset[int]) -> Router:
     admin.router.callback_query.filter(F.from_user.id.in_(owner_ids), F.data.startswith("a:"))
     root.include_router(admin.router)
     root.include_router(search.router)
+    root.include_router(inline.router)
     root.include_router(private.router)
     root.include_router(group.router)
     _root = root

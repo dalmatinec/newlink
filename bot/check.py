@@ -15,9 +15,8 @@ from bot.music import Music, MusicError, cleanup, fmt_duration
 async def main(query: str) -> None:
     load_dotenv()
     os.makedirs("data/tmp", exist_ok=True)
-    cookies = os.environ.get("COOKIES_FILE") or None
-    music = Music("data/tmp", cookies if cookies and os.path.exists(cookies) else None)
-    print(f"Ищу: {query} (куки: {'есть' if music.cookies else 'нет'})")
+    music = Music("data/tmp", os.environ.get("COOKIES_FILE") or "data/cookies.txt")
+    print(f"Ищу: {query} (куки: {'есть' if music.has_cookies() else 'нет'})")
     found = await music.search(query)
     if not found:
         print("Ничего не нашлось. Смотрите предупреждения выше.")

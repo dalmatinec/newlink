@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
+
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
@@ -12,6 +15,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from bot import posts
 from bot.broadcast import Broadcast
 from bot.db import DEFAULT_WELCOME, Database
+from bot.music import MusicError, cleanup
+from bot.service import Finder
 
 router = Router(name="admin")
 
@@ -22,6 +27,7 @@ class A(StatesGroup):
     buttons = State()    # конструктор: кнопки
     welcome = State()
     sub_add = State()
+    cookies = State()
 
 
 def kb(rows: list[list[tuple]]) -> InlineKeyboardMarkup:
@@ -71,7 +77,8 @@ async def menu(target, db: Database, bc: Broadcast) -> None:
         [("💬 Чаты", "a:chats"), ("📊 Топ", "a:top")],
         [("⚙️ Лимиты", "a:limits"), ("👋 Приветствие", "a:welcome")],
         [("📣 Рассылка", "a:bc"), ("📢 Подписка", "a:subs")],
-        [("🚫 Бан", "a:bans"), ("🔄", "a:menu")],
+        [("🍪 Куки YouTube", "a:ck"), ("🚫 Бан", "a:bans")],
+        [("🔄", "a:menu")],
     ]))
 
 
@@ -416,6 +423,88 @@ async def on_sub_add(message: Message, state: FSMContext, bot: Bot, db: Database
     await db.add_sub(chat.id, chat.title or chat.username or str(chat.id), link)
     await state.clear()
     await subs_screen(message, db, "✅ Канал добавлен\n\n")
+
+
+# ---------- куки YouTube ----------
+
+COOKIES_HELP = (
+    "Куки нужны, когда YouTube не отдаёт треки серверу и просит войти. Берите только <b>запасной</b> аккаунт Google.\n\n"
+    "<b>С телефона (Android):</b>\n"
+    "1. Установите Firefox и в меню Расширения добавьте <b>Get cookies.txt LOCALLY</b>. "
+    "В настройках расширения разрешите работу в приватных вкладках.\n"
+    "2. Откройте приватную вкладку, войдите в запасной аккаунт на youtube.com.\n"
+    "3. Нажмите на расширение, Export: файл cookies.txt сохранится в Загрузки. Закройте приватную вкладку, "
+    "из аккаунта не выходите.\n"
+    "4. Нажмите Загрузить ниже и отправьте этот файл сюда.\n\n"
+    "На iPhone расширения не работают, там проще один раз сделать это с компьютера.")
+
+
+async def cookies_screen(target, finder: Finder, note: str = "") -> None:
+    m = finder.music
+    status = "загружены" if m.has_cookies() else "нет"
+    yt = "просит войти, бот ищет на SoundCloud" if m.youtube_blocked() else "работает"
+    rows = [[("📤 Загрузить", "a:ck:up"), ("🧪 Проверить", "a:ck:test")]]
+    if m.has_cookies():
+        rows.append([("🗑 Удалить куки", "a:ck:del")])
+    await show(target, f"{note}🍪 <b>Куки YouTube</b>\n\nКуки: <b>{status}</b>\nYouTube: <b>{yt}</b>\n\n{COOKIES_HELP}",
+               kb(rows + [[BACK]]))
+
+
+@router.callback_query(F.data == "a:ck")
+async def cb_cookies(cb: CallbackQuery, state: FSMContext, finder: Finder) -> None:
+    await state.clear()
+    await cookies_screen(cb, finder)
+
+
+@router.callback_query(F.data == "a:ck:up")
+async def cb_cookies_up(cb: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(A.cookies)
+    await show(cb, "📤 Отправьте файл cookies.txt документом.", kb([[("Отмена", "a:ck")]]))
+
+
+@router.message(A.cookies, F.document)
+async def on_cookies(message: Message, state: FSMContext, bot: Bot, finder: Finder) -> None:
+    doc = message.document
+    if doc.file_size and doc.file_size > 1024 * 1024:
+        return await message.answer("Файл слишком большой для куки. Нужен cookies.txt.")
+    buf = await bot.download(doc)
+    data = buf.read() if buf else b""
+    text = data.decode("utf-8", "ignore")
+    if "youtube.com" not in text or "\t" not in text:
+        return await message.answer("Это не похоже на cookies.txt с куками youtube.com. Экспортируйте ещё раз.")
+    path = finder.music.cookies
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    os.chmod(path, 0o600)
+    finder.music.yt_blocked_until = 0
+    with contextlib.suppress(TelegramBadRequest):
+        await message.delete()                     # куки в переписке хранить незачем
+    await state.clear()
+    await cookies_screen(message, finder, "✅ Куки сохранены, сообщение с файлом удалено.\n\n")
+
+
+@router.callback_query(F.data == "a:ck:del")
+async def cb_cookies_del(cb: CallbackQuery, finder: Finder) -> None:
+    with contextlib.suppress(OSError):
+        os.remove(finder.music.cookies)
+    await cookies_screen(cb, finder, "Куки удалены.\n\n")
+
+
+@router.callback_query(F.data == "a:ck:test")
+async def cb_cookies_test(cb: CallbackQuery, finder: Finder) -> None:
+    await cb.answer("Проверяю, это займёт до минуты")
+    m = finder.music
+    m.yt_blocked_until = 0
+    found = [c for c in await m.search("miyagi captain") if c["id"].startswith("yt:")]
+    if not found:
+        return await cookies_screen(cb, finder, "❌ YouTube не отвечает на поиск.\n\n")
+    try:
+        dl = await m.download(found[0])
+    except MusicError as exc:
+        return await cookies_screen(cb, finder, f"❌ YouTube не дал скачать: {esc(str(exc))}\n\n")
+    cleanup(dl.path)
+    await cookies_screen(cb, finder, "✅ YouTube отдаёт треки.\n\n")
 
 
 # ---------- бан-лист ----------

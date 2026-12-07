@@ -28,9 +28,10 @@ class Config:
     db_path: str
     proxy: str | None
     broadcast_rate: float
-    cookies: str | None          # куки запасного аккаунта Google для YouTube (формат Netscape)
+    cookies: str                 # файл с куками запасного аккаунта Google для YouTube (формат Netscape)
     max_minutes: int             # треки длиннее не ищем
     downloads: int               # сколько загрузок одновременно
+    storage_chat: int            # куда бот загружает трек для инлайн-режима (по умолчанию первый владелец)
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -43,9 +44,8 @@ class Config:
             raise SystemExit("В .env нет OWNER_IDS (ваш Telegram ID, несколько через запятую)")
         data_dir = os.environ.get("DATA_DIR", "data")
         Path(data_dir, "tmp").mkdir(parents=True, exist_ok=True)
-        cookies = os.environ.get("COOKIES_FILE") or None
-        if cookies and not Path(cookies).exists():
-            cookies = None
+        # куки можно загрузить через панель бота, тогда они лежат в data/cookies.txt
+        cookies = os.environ.get("COOKIES_FILE") or os.path.join(data_dir, "cookies.txt")
         return cls(
             bot_token=token,
             owner_ids=owners,
@@ -56,4 +56,5 @@ class Config:
             cookies=cookies,
             max_minutes=int(os.environ.get("MAX_MINUTES", "15")),
             downloads=int(os.environ.get("DOWNLOADS", "2")),
+            storage_chat=int(os.environ.get("STORAGE_CHAT_ID") or min(owners)),
         )

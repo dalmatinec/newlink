@@ -82,7 +82,7 @@ async def main() -> None:
     dp = build_dispatcher(config, db, music)
     try:
         me = await wait_for_telegram(bot)
-        log.info("бот @%s запущен, куки YouTube: %s", me.username, "есть" if config.cookies else "нет")
+        log.info("бот @%s запущен, куки YouTube: %s", me.username, "есть" if music.has_cookies() else "нет")
         try:
             await set_commands(bot, config)
         except (TelegramNetworkError, TelegramServerError) as exc:

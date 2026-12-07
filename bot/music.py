@@ -60,6 +60,9 @@ class Music:
     def youtube_blocked(self) -> bool:
         return time.time() < self.yt_blocked_until
 
+    def has_cookies(self) -> bool:
+        return bool(self.cookies and os.path.exists(self.cookies))
+
     @property
     def sem(self) -> asyncio.Semaphore:
         if self._sem is None:
@@ -69,7 +72,7 @@ class Music:
     def _opts(self, **extra) -> dict:
         opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "socket_timeout": 20,
                 "noprogress": True, "retries": 2, "logger": _QuietLogger()}
-        if self.cookies:
+        if self.cookies and os.path.exists(self.cookies):
             opts["cookiefile"] = self.cookies
         opts.update(extra)
         return opts

@@ -28,7 +28,7 @@ async def on_unblock(event: ChatMemberUpdated, db: Database) -> None:
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, command: CommandObject, db: Database, config: Config) -> None:
+async def cmd_start(message: Message, command: CommandObject, bot: Bot, db: Database, config: Config) -> None:
     u = message.from_user
     await db.touch_user(u.id, u.username or "", u.full_name, started=True)
     text = db.get("welcome") or "🎧 Напишите название трека."
@@ -37,6 +37,9 @@ async def cmd_start(message: Message, command: CommandObject, db: Database, conf
     if u.id in config.owner_ids:
         text += "\n\nПанель управления: /admin"
     await message.answer(text, parse_mode="HTML")
+    need = await subs.missing(bot, db, u.id)
+    if need:
+        await message.answer(subs.TEXT, reply_markup=subs.keyboard(need))
 
 
 @router.message(F.text & ~F.text.startswith("/"))

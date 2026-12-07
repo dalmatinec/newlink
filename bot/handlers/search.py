@@ -209,3 +209,8 @@ async def cb_sub_check(cb: CallbackQuery, bot: Bot, db: Database) -> None:
     else:
         with contextlib.suppress(TelegramBadRequest):
             await cb.message.delete()
+
+
+@router.callback_query(F.data == "noop")
+async def cb_noop(cb: CallbackQuery) -> None:
+    await cb.answer("Трек загружается, подождите несколько секунд")

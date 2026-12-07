@@ -72,6 +72,8 @@ class FakeSession(BaseSession):
 class FakeMusic:
     def __init__(self, tmp: str) -> None:
         self.tmp = tmp
+        self.cookies = os.path.join(tmp, "cookies.txt")
+        self.yt_blocked_until = 0
         self.downloads = 0
         self.searches = 0
         self.yt_fails = False
@@ -87,6 +89,9 @@ class FakeMusic:
 
     def youtube_blocked(self) -> bool:
         return self.blocked
+
+    def has_cookies(self) -> bool:
+        return os.path.exists(self.cookies)
 
     async def search(self, query: str, limit: int = 6) -> list[dict]:
         self.searches += 1
@@ -163,7 +168,8 @@ async def env(tmp_path):
     db = Database(str(tmp_path / "t.db"))
     await db.connect()
     config = Config(bot_token=f"{BOT_ID}:x", owner_ids=frozenset({OWNER}), data_dir=str(tmp_path), db_path="",
-                    proxy=None, broadcast_rate=1000, cookies=None, max_minutes=15, downloads=2)
+                    proxy=None, broadcast_rate=1000, cookies=str(tmp_path / "cookies.txt"), max_minutes=15,
+                    downloads=2, storage_chat=OWNER)
     music = FakeMusic(str(tmp_path))
     if _dp is None:
         _dp = build_dispatcher(config, db, music)
@@ -412,3 +418,61 @@ async def test_subscription_off_by_default_and_groups_optional(env):
     await env.send(msg(CHAT, USER, "трек низнайк асха"))
     assert len(audios(env)) == 2
     assert env.s.of("SendMessage")[-1].text == subs.TEXT
+
+
+# ---------- ответ реплаем, без упоминания ----------
+
+async def test_track_is_reply_without_mention(env):
+    await ready(env)
+    m = msg(CHAT, USER, "трек низнайк асха")
+    await env.send(m)
+    sent = audios(env)[-1]
+    assert sent.reply_to_message_id == m["message_id"]
+    assert sent.caption is None
+
+
+# ---------- инлайн ----------
+
+async def inline(env, uid, query):
+    await env.dp.feed_raw_update(env.bot, {"update_id": next(_mid), "inline_query": {
+        "id": str(next(_mid)), "from": u(uid), "query": query, "offset": ""}})
+    return env.s.of("AnswerInlineQuery")[-1]
+
+
+async def test_inline_gate_and_results(env):
+    ans = await inline(env, OTHER, "низнайк асха")
+    assert ans.results == [] and ans.button.start_parameter == "go"
+    await env.send(msg(USER, USER, "/start"))
+    group_mod_inline = __import__("bot.handlers.inline", fromlist=["x"])
+    group_mod_inline._last_inline.clear()
+    ans = await inline(env, USER, "низнайк асха")
+    assert [r.type for r in ans.results] == ["article"] * 3
+    first = ans.results[0]
+    assert first.id == "yt:aaa" and first.reply_markup is not None
+    await env.dp.feed_raw_update(env.bot, {"update_id": next(_mid), "chosen_inline_result": {
+        "result_id": "yt:aaa", "from": u(USER), "query": "низнайк асха", "inline_message_id": "IM1"}})
+    stored = [m for m in env.s.of("SendAudio") if m.chat_id == OWNER][-1]
+    assert stored.disable_notification
+    edit = env.s.of("EditMessageMedia")[-1]
+    assert edit.inline_message_id == "IM1" and edit.media.media.startswith("FILE")
+    group_mod_inline._last_inline.clear()
+    ans = await inline(env, USER, "низнайк асха")
+    assert ans.results[0].type == "audio"            # теперь из библиотеки, отправится сразу
+
+
+# ---------- куки через панель ----------
+
+async def test_cookies_upload(env, monkeypatch):
+    content = b"# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\n"
+
+    async def fake_download(self, file, destination=None, **kw):
+        import io
+        return io.BytesIO(content)
+    monkeypatch.setattr(Bot, "download", fake_download)
+    await env.click(OWNER, "a:ck:up", OWNER, 1)
+    await env.send(msg(OWNER, OWNER, None, document={"file_id": "D", "file_unique_id": "d", "file_name": "cookies.txt",
+                                                     "file_size": len(content)}))
+    assert open(env.music.cookies, "rb").read() == content
+    assert oct(os.stat(env.music.cookies).st_mode)[-3:] == "600"
+    assert env.s.of("DeleteMessage")
+    assert "Куки сохранены" in env.s.of("SendMessage")[-1].text
