@@ -11,7 +11,7 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.types import Audio, Chat, Message, MessageId, User
 
-from bot import triggers
+from bot import subs, triggers
 from bot.__main__ import build_dispatcher
 from bot.broadcast import Broadcast
 from bot.config import Config
@@ -33,6 +33,7 @@ class FakeSession(BaseSession):
         self.calls: list = []
         self.ids = itertools.count(5000)
         self.admins = {ADMIN}
+        self.left: set[tuple[int, int]] = set()      # (чат, человек): не подписан
 
     async def close(self) -> None:
         pass
@@ -46,8 +47,10 @@ class FakeSession(BaseSession):
         if name == "GetMe":
             return User(id=BOT_ID, is_bot=True, first_name="Music", username="music_bot")
         if name == "GetChatMember":
-            from aiogram.types import ChatMemberMember, ChatMemberOwner
+            from aiogram.types import ChatMemberLeft, ChatMemberMember, ChatMemberOwner
             u = User(id=method.user_id, is_bot=False, first_name="x")
+            if (method.chat_id, method.user_id) in self.left:
+                return ChatMemberLeft(user=u)
             if method.user_id in self.admins:
                 return ChatMemberOwner(user=u, is_anonymous=False)
             return ChatMemberMember(user=u)
@@ -156,6 +159,7 @@ async def env(tmp_path):
     global _dp
     search_mod._last.clear()
     group_mod._gate_shown.clear()
+    subs._ok.clear()
     db = Database(str(tmp_path / "t.db"))
     await db.connect()
     config = Config(bot_token=f"{BOT_ID}:x", owner_ids=frozenset({OWNER}), data_dir=str(tmp_path), db_path="",
@@ -369,3 +373,42 @@ async def test_youtube_blocked_falls_back_to_soundcloud(env):
     assert row["found"] == 1 and '"sc:1"' in row["results"]
     alerts = [m for m in env.s.of("SendMessage") if m.chat_id == OWNER and "YouTube перестал" in m.text]
     assert len(alerts) == 1
+
+
+# ---------- обязательная подписка ----------
+
+async def test_subscription_required_in_private(env):
+    CHANNEL = -100500
+    await env.db.add_sub(CHANNEL, "Наш канал", "https://t.me/our")
+    await env.click(OWNER, "a:sub:on", OWNER, 1)
+    assert env.db.num("sub_on") == 1
+    env.s.left.add((CHANNEL, USER))
+    await env.send(msg(USER, USER, "низнайк асха"))
+    assert not audios(env, USER)
+    gate = env.s.of("SendMessage")[-1]
+    assert gate.text == subs.TEXT and gate.reply_markup.inline_keyboard[0][0].url == "https://t.me/our"
+    await env.click(USER, "sub:check", USER, 1)
+    assert env.s.of("AnswerCallbackQuery")[-1].show_alert
+    env.s.left.clear()
+    await env.click(USER, "sub:check", USER, 1)
+    assert "Спасибо" in env.s.of("EditMessageText")[-1].text
+    await env.send(msg(USER, USER, "низнайк асха"))
+    assert audios(env, USER)
+
+
+async def test_subscription_off_by_default_and_groups_optional(env):
+    CHANNEL = -100500
+    await env.db.add_sub(CHANNEL, "Наш канал", "https://t.me/our")
+    env.s.left.add((CHANNEL, USER))
+    await ready(env)
+    await env.send(msg(CHAT, USER, "трек низнайк асха"))       # подписка выключена: ищет
+    assert len(audios(env)) == 1
+    await env.db.set("sub_on", "1")
+    search_mod._last.clear()
+    await env.send(msg(CHAT, USER, "трек низнайк асха"))       # включена, но только для лички
+    assert len(audios(env)) == 2
+    await env.db.set("sub_groups", "1")
+    search_mod._last.clear()
+    await env.send(msg(CHAT, USER, "трек низнайк асха"))
+    assert len(audios(env)) == 2
+    assert env.s.of("SendMessage")[-1].text == subs.TEXT

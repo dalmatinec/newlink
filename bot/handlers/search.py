@@ -13,7 +13,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message,
                            ReactionTypeEmoji)
 
-from bot import sender
+from bot import sender, subs
 from bot.db import Database
 from bot.music import MusicError, fmt_duration
 from bot.service import Finder
@@ -193,3 +193,19 @@ async def cb_pick(cb: CallbackQuery, bot: Bot, db: Database, finder: Finder) -> 
         return
     ordered = [cand] + [c for j, c in enumerate(results) if j != i]
     await db.finish_search(row["id"], ordered, True)
+
+
+# ---------- обязательная подписка ----------
+
+@router.callback_query(F.data == "sub:check")
+async def cb_sub_check(cb: CallbackQuery, bot: Bot, db: Database) -> None:
+    need = await subs.missing(bot, db, cb.from_user.id, fresh=True)
+    if need:
+        return await cb.answer("Подписка найдена не на все каналы", show_alert=True)
+    await cb.answer("Готово")
+    if cb.message.chat.type == "private":
+        with contextlib.suppress(TelegramBadRequest):
+            await cb.message.edit_text("✅ Спасибо! Теперь напишите название трека.")
+    else:
+        with contextlib.suppress(TelegramBadRequest):
+            await cb.message.delete()

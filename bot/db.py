@@ -51,6 +51,11 @@ CREATE TABLE IF NOT EXISTS searches (
 );
 CREATE INDEX IF NOT EXISTS searches_created ON searches(created);
 CREATE INDEX IF NOT EXISTS searches_msg ON searches(chat_id, msg_id);
+CREATE TABLE IF NOT EXISTS subs (                   -- обязательная подписка: каналы и чаты
+    chat_id  INTEGER PRIMARY KEY,
+    title    TEXT NOT NULL DEFAULT '',
+    link     TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -66,6 +71,8 @@ DEFAULTS = {
     "cooldown": "12",      # секунд между поисками одного человека
     "hourly": "30",        # поисков в час на человека
     "need_start": "1",     # искать в чате можно только после старта в личке
+    "sub_on": "0",         # обязательная подписка выключена, пока владелец не включит
+    "sub_groups": "0",     # проверять подписку и при поиске в чатах (по умолчанию только в личке)
 }
 
 QUERY_TTL = 30 * 86400    # варианты по запросу храним месяц
@@ -222,6 +229,17 @@ class Database:
 
     async def search(self, search_id: int):
         return await self._one("SELECT * FROM searches WHERE id=?", (search_id,))
+
+    # ---------- обязательная подписка ----------
+
+    async def subs(self) -> list:
+        return await self._all("SELECT * FROM subs ORDER BY rowid")
+
+    async def add_sub(self, chat_id: int, title: str, link: str) -> None:
+        await self._run("INSERT OR REPLACE INTO subs(chat_id, title, link) VALUES(?, ?, ?)", (chat_id, title, link))
+
+    async def del_sub(self, chat_id: int) -> None:
+        await self._run("DELETE FROM subs WHERE chat_id=?", (chat_id,))
 
     # ---------- статистика ----------
 

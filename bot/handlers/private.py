@@ -6,7 +6,7 @@ from aiogram import Bot, F, Router
 from aiogram.filters import ChatMemberUpdatedFilter, CommandObject, CommandStart, KICKED, MEMBER
 from aiogram.types import ChatMemberUpdated, Message
 
-from bot import triggers
+from bot import subs, triggers
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.search import check_limits, run_search
@@ -49,6 +49,9 @@ async def on_text(message: Message, bot: Bot, db: Database, finder: Finder, conf
     query = trig.query if trig else " ".join(message.text.split())
     if not 2 <= len(query) <= 100:
         return await message.answer("Напишите название трека или исполнителя.")
+    need = await subs.missing(bot, db, u.id)
+    if need:
+        return await message.answer(subs.TEXT, reply_markup=subs.keyboard(need))
     refusal = await check_limits(message, db, group=False)
     if refusal:
         return await message.answer(refusal)

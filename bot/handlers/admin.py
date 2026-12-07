@@ -21,6 +21,7 @@ class A(StatesGroup):
     post = State()       # конструктор: текст/медиа
     buttons = State()    # конструктор: кнопки
     welcome = State()
+    sub_add = State()
 
 
 def kb(rows: list[list[tuple]]) -> InlineKeyboardMarkup:
@@ -69,8 +70,8 @@ async def menu(target, db: Database, bc: Broadcast) -> None:
     await show(target, text, kb([
         [("💬 Чаты", "a:chats"), ("📊 Топ", "a:top")],
         [("⚙️ Лимиты", "a:limits"), ("👋 Приветствие", "a:welcome")],
-        [("📣 Рассылка", "a:bc"), ("🚫 Бан", "a:bans")],
-        [("🔄", "a:menu")],
+        [("📣 Рассылка", "a:bc"), ("📢 Подписка", "a:subs")],
+        [("🚫 Бан", "a:bans"), ("🔄", "a:menu")],
     ]))
 
 
@@ -340,6 +341,81 @@ async def cb_top(cb: CallbackQuery, db: Database) -> None:
     lines += [f"{n}. {esc(('@' + u['username']) if u['username'] else u['name'] or str(u['id']))} ({u['searches']})"
               for n, u in enumerate(users, 1)] or ["Пока пусто"]
     await show(cb, "\n".join(lines), kb([[BACK]]))
+
+
+# ---------- обязательная подписка ----------
+
+async def subs_screen(target, db: Database, note: str = "") -> None:
+    on, groups = db.num("sub_on"), db.num("sub_groups")
+    rows = await db.subs()
+    lines = [f"{note}📢 <b>Обязательная подписка</b>", "",
+             f"Статус: <b>{'включена' if on else 'выключена'}</b>",
+             f"Где проверять: <b>{'в личке и в чатах' if groups else 'только в личке'}</b>", ""]
+    lines += [f"• {esc(r['title'] or str(r['chat_id']))}" for r in rows] or ["Каналов пока нет."]
+    lines += ["", "Бот должен быть админом в каждом канале, иначе он не сможет проверить подписку."]
+    buttons = [[("🔴 Выключить" if on else "🟢 Включить", "a:sub:on"),
+                (f"💬 В чатах: {'да' if groups else 'нет'}", "a:sub:groups")]]
+    buttons += [[(f"❌ {r['title'] or r['chat_id']}"[:40], f"a:sub:del:{r['chat_id']}")] for r in rows]
+    buttons += [[("➕ Добавить канал", "a:sub:add")], [BACK]]
+    await show(target, "\n".join(lines), kb(buttons))
+
+
+@router.callback_query(F.data == "a:subs")
+async def cb_subs(cb: CallbackQuery, state: FSMContext, db: Database) -> None:
+    await state.clear()
+    await subs_screen(cb, db)
+
+
+@router.callback_query(F.data.in_({"a:sub:on", "a:sub:groups"}))
+async def cb_sub_toggle(cb: CallbackQuery, db: Database) -> None:
+    key = "sub_on" if cb.data.endswith(":on") else "sub_groups"
+    if key == "sub_on" and not db.num(key) and not await db.subs():
+        return await cb.answer("Сначала добавьте хотя бы один канал", show_alert=True)
+    await db.set(key, "0" if db.num(key) else "1")
+    await subs_screen(cb, db)
+
+
+@router.callback_query(F.data.startswith("a:sub:del:"))
+async def cb_sub_del(cb: CallbackQuery, db: Database) -> None:
+    await db.del_sub(int(cb.data.split(":")[3]))
+    if not await db.subs():
+        await db.set("sub_on", "0")
+    await subs_screen(cb, db)
+
+
+@router.callback_query(F.data == "a:sub:add")
+async def cb_sub_add(cb: CallbackQuery, state: FSMContext) -> None:
+    await state.set_state(A.sub_add)
+    await show(cb, "➕ Сделайте бота админом канала, затем перешлите сюда любой пост из канала "
+                   "или отправьте его @username.", kb([[("Отмена", "a:subs")]]))
+
+
+@router.message(A.sub_add)
+async def on_sub_add(message: Message, state: FSMContext, bot: Bot, db: Database) -> None:
+    origin = message.forward_origin
+    try:
+        if origin is not None and getattr(origin, "chat", None):
+            chat = await bot.get_chat(origin.chat.id)
+        elif message.text and message.text.strip().lstrip("@").replace("https://t.me/", ""):
+            name = message.text.strip().replace("https://t.me/", "").lstrip("@").split("/")[0]
+            chat = await bot.get_chat("@" + name)
+        else:
+            return await message.answer("Перешлите пост из канала или отправьте @username.")
+        me = await bot.get_chat_member(chat.id, bot.id)
+    except TelegramBadRequest:
+        return await message.answer("Не вижу этот канал. Добавьте бота админом и попробуйте ещё раз.")
+    if me.status not in ("administrator", "creator"):
+        return await message.answer("Бот не админ в этом канале. Назначьте его админом и попробуйте ещё раз.")
+    if chat.username:
+        link = f"https://t.me/{chat.username}"
+    else:
+        try:
+            link = (await bot.create_chat_invite_link(chat.id, name="Обязательная подписка")).invite_link
+        except TelegramBadRequest:
+            return await message.answer("Канал закрытый, а у бота нет права приглашать. Дайте это право и повторите.")
+    await db.add_sub(chat.id, chat.title or chat.username or str(chat.id), link)
+    await state.clear()
+    await subs_screen(message, db, "✅ Канал добавлен\n\n")
 
 
 # ---------- бан-лист ----------

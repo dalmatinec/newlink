@@ -10,7 +10,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import ChatMemberUpdated, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from bot import sender, triggers
+from bot import sender, subs, triggers
 from bot.config import Config
 from bot.db import Database
 from bot.handlers.search import check_limits, delete_later, later, run_search
@@ -134,6 +134,14 @@ async def on_text(message: Message, bot: Bot, db: Database, finder: Finder, conf
     if db.num("need_start") and (row is None or not row["started"] or row["blocked"]):
         return await _gate(message, bot, me.username or "")
     await db.touch_user(user.id, user.username or "", user.full_name)
+    if db.num("sub_groups"):
+        need = await subs.missing(bot, db, user.id)
+        if need:
+            if time.time() - _gate_shown.get(user.id, 0) >= 60:
+                _gate_shown[user.id] = time.time()
+                note = await _say(message, subs.TEXT, reply_markup=subs.keyboard(need))
+                later(delete_later(bot, note.chat.id, note.message_id, 60))
+            return
     refusal = await check_limits(message, db, group=True)
     if refusal:
         if trig.strict:
