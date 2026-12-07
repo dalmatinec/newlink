@@ -1,4 +1,3 @@
 aiogram==3.31.0
-aiosqlite==0.22.1
-# необязательно, но быстрее (Linux/macOS):
-uvloop>=0.19; sys_platform != "win32"
+aiosqlite>=0.20
+yt-dlp>=2026.12.6

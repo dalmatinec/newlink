@@ -1,0 +1,15 @@
+[Unit]
+Description=Music bot (поиск музыки в чатах)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=music
+Group=music
+WorkingDirectory=/opt/music
+ExecStart=/opt/music/.venv/bin/python -m bot
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

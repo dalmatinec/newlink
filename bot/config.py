@@ -1,13 +1,18 @@
-"""Конфигурация из .env. Только то, что нельзя хранить в базе: всё остальное меняется в /admin."""
+"""Настройки из .env (или из переменных окружения)."""
+
+from __future__ import annotations
+
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 
-def _load_dotenv(path: Path) -> None:
-    if not path.exists():
+def load_dotenv(path: str = ".env") -> None:
+    """Читает KEY=VALUE из .env. Переменные, уже заданные в окружении, не перезаписывает."""
+    p = Path(path)
+    if not p.exists():
         return
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in p.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
@@ -15,38 +20,40 @@ def _load_dotenv(path: Path) -> None:
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Config:
     bot_token: str
     owner_ids: frozenset[int]
-    data_dir: Path
-    log_level: str
+    data_dir: str
+    db_path: str
+    proxy: str | None
+    broadcast_rate: float
+    cookies: str | None          # куки запасного аккаунта Google для YouTube (формат Netscape)
+    max_minutes: int             # треки длиннее не ищем
+    downloads: int               # сколько загрузок одновременно
 
-    @property
-    def db_path(self) -> Path:
-        return self.data_dir / "bot.db"
-
-    @property
-    def media_dir(self) -> Path:
-        return self.data_dir / "media"
-
-    @property
-    def backup_dir(self) -> Path:
-        return self.data_dir / "backups"
-
-
-def load_config() -> Config:
-    _load_dotenv(Path(".env"))
-    token = os.environ.get("BOT_TOKEN", "").strip()
-    if not token:
-        raise SystemExit("BOT_TOKEN не задан (см. .env.example)")
-    raw = os.environ.get("OWNER_IDS") or os.environ.get("ADMIN_IDS", "")
-    owners = frozenset(int(x) for x in raw.replace(" ", "").split(",") if x)
-    if not owners:
-        raise SystemExit("OWNER_IDS не задан: укажите Telegram ID владельца (через запятую)")
-    return Config(
-        bot_token=token,
-        owner_ids=owners,
-        data_dir=Path(os.environ.get("DATA_DIR", "data")),
-        log_level=os.environ.get("LOG_LEVEL", "INFO").upper(),
-    )
+    @classmethod
+    def from_env(cls) -> "Config":
+        load_dotenv()
+        token = os.environ.get("BOT_TOKEN", "").strip()
+        if not token:
+            raise SystemExit("В .env нет BOT_TOKEN")
+        owners = frozenset(int(x) for x in os.environ.get("OWNER_IDS", "").replace(" ", "").split(",") if x)
+        if not owners:
+            raise SystemExit("В .env нет OWNER_IDS (ваш Telegram ID, несколько через запятую)")
+        data_dir = os.environ.get("DATA_DIR", "data")
+        Path(data_dir, "tmp").mkdir(parents=True, exist_ok=True)
+        cookies = os.environ.get("COOKIES_FILE") or None
+        if cookies and not Path(cookies).exists():
+            cookies = None
+        return cls(
+            bot_token=token,
+            owner_ids=owners,
+            data_dir=data_dir,
+            db_path=os.path.join(data_dir, "music.db"),
+            proxy=os.environ.get("PROXY") or None,
+            broadcast_rate=float(os.environ.get("BROADCAST_RATE", "20")),
+            cookies=cookies,
+            max_minutes=int(os.environ.get("MAX_MINUTES", "15")),
+            downloads=int(os.environ.get("DOWNLOADS", "2")),
+        )

@@ -1,122 +1,95 @@
-"""Точка входа: python -m bot"""
+"""Запуск: python -m bot"""
+
+from __future__ import annotations
+
 import asyncio
 import logging
+import os
+import shutil
 
 from aiogram import Bot, Dispatcher
-from aiogram.client.default import DefaultBotProperties
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.exceptions import TelegramBadRequest, TelegramNetworkError, TelegramServerError, TelegramUnauthorizedError
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import BotCommand, ErrorEvent
+from aiogram.types import (BotCommand, BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats,
+                           BotCommandScopeChat)
 
-from .app import App
-from .config import Config, load_config
-from .db import Database
-from .handlers.admin import router as admin_router
-from .handlers.chats import router as chats_router
-from .handlers.user import router as user_router
-from .jobs import run_jobs
-from .media import MediaStore
-from .middlewares import GuardMiddleware
-from .seed import apply_seed
-from .services.ads import AdService
-from .services.broadcast import Broadcaster
-from .services.links import LinkService
-from .services.updates import UpdateNotifier
-from .store import Store
-from .telelog import TelegramLogHandler
+from bot.broadcast import Broadcast
+from bot.config import Config
+from bot.db import Database
+from bot.handlers import build_router
+from bot.music import Music
+from bot.service import Finder
 
 log = logging.getLogger("bot")
 
 
-async def setup(config: Config, bot: Bot) -> tuple[App, Dispatcher, GuardMiddleware]:
-    """Собирает приложение: база, кэш, сервисы, диспетчер. Отдельно от main - для тестов."""
-    db = Database(config.db_path)
-    await db.connect()
-    await apply_seed(db)
-    store = Store(db)
-    await store.reload()
+def build_dispatcher(config: Config, db: Database, music: Music) -> Dispatcher:
+    dp = Dispatcher(storage=MemoryStorage())
+    dp.include_router(build_router(config.owner_ids))
+    dp["db"] = db
+    dp["config"] = config
+    dp["finder"] = Finder(db, music)
+    dp["broadcast"] = Broadcast(config.broadcast_rate)
+    return dp
 
-    me = await bot.get_me()
-    media = MediaStore(db, config.media_dir)
-    await media.load(me.id)
-    app = App(config, db, store, media, bot, bot_username=me.username or "")
-    app.links = LinkService(app)
-    app.ads = AdService(app)
-    app.broadcaster = Broadcaster(app)
-    app.updates = UpdateNotifier(app)
-    await app.load_users()
 
-    async def on_missing(media_id: int) -> None:
-        await app.notify_admins(f"⚠️ Картинка #{media_id} не найдена на диске, экран показан без неё. "
-                                "Загрузите её заново.", perm="texts")
-    media.on_missing = on_missing
+async def set_commands(bot: Bot, config: Config) -> None:
+    await bot.set_my_commands([BotCommand(command="start", description="Начать")],
+                              scope=BotCommandScopeAllPrivateChats())
+    await bot.set_my_commands([
+        BotCommand(command="ban", description="Запретить человеку поиск"),
+        BotCommand(command="unban", description="Разрешить поиск снова"),
+    ], scope=BotCommandScopeAllGroupChats())
+    for owner in config.owner_ids:
+        try:
+            await bot.set_my_commands([BotCommand(command="admin", description="Панель управления"),
+                                       BotCommand(command="start", description="Начать")],
+                                      scope=BotCommandScopeChat(chat_id=owner))
+        except TelegramBadRequest:
+            pass
 
-    if store.setting("last_bot_id", 0) != me.id:
-        log.info("Запущен бот @%s (id %s): медиа будут перезалиты", me.username, me.id)
-        await app.set_setting("last_bot_id", me.id)
 
-    dp = Dispatcher(storage=MemoryStorage(), app=app)
-    guard = GuardMiddleware(app)
-    dp.message.outer_middleware(guard)
-    dp.callback_query.outer_middleware(guard)
-    dp.include_router(chats_router)
-    dp.include_router(admin_router)  # раньше пользовательского: ввод админа важнее чистки чата
-    dp.include_router(user_router)
-
-    @dp.errors()
-    async def on_error(event: ErrorEvent) -> bool:
-        if isinstance(event.exception, TelegramBadRequest) and "query is too old" in event.exception.message:
-            return True
-        log.exception("Необработанная ошибка", exc_info=event.exception)
-        return True
-
-    return app, dp, guard
+async def wait_for_telegram(bot: Bot):
+    delay = 5
+    while True:
+        try:
+            return await bot.get_me()
+        except TelegramUnauthorizedError:
+            raise SystemExit("Telegram не принял токен: проверьте BOT_TOKEN в .env") from None
+        except (TelegramNetworkError, TelegramServerError, OSError, asyncio.TimeoutError) as exc:
+            log.warning("нет связи с Telegram: %s, повтор через %s сек", exc, delay)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
 
 
 async def main() -> None:
-    config = load_config()
-    logging.basicConfig(level=config.log_level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    config = Config.from_env()
+    if not shutil.which("ffmpeg"):
+        raise SystemExit("Не найден ffmpeg: apt install ffmpeg")
+    tmp = os.path.join(config.data_dir, "tmp")
+    for name in os.listdir(tmp):                     # недокачанное с прошлого запуска
+        try:
+            os.remove(os.path.join(tmp, name))
+        except OSError:
+            pass
+    db = Database(config.db_path)
+    await db.connect()
+    music = Music(tmp, config.cookies, config.max_minutes, config.downloads)
+    bot = Bot(config.bot_token, session=AiohttpSession(proxy=config.proxy, timeout=180))
+    dp = build_dispatcher(config, db, music)
     try:
-        import uvloop  # быстрее стандартного цикла, если установлен
-        uvloop.install()
-    except ImportError:
-        pass
-    bot = Bot(config.bot_token, default=DefaultBotProperties(parse_mode="HTML", link_preview_is_disabled=True))
-    app, dp, guard = await setup(config, bot)
-    media = app.media
-
-    await bot.set_my_commands([BotCommand(command="start", description="Главное меню")])
-
-    tasks = [
-        asyncio.create_task(run_jobs(app, guard)),
-        asyncio.create_task(app.links.refill_loop()),
-        asyncio.create_task(app.links.revoke_worker()),
-    ]
-    app.links.wake.set()
-    if media.pending_warmup():
-        owner = min(config.owner_ids)
-
-        async def warmup() -> None:
-            ok, failed = await media.warmup(bot, owner)
-            log.info("Прогрев медиа: загружено %s, ошибок %s", ok, failed)
-        tasks.append(asyncio.create_task(warmup()))
-
-    tg_log = TelegramLogHandler(app)
-    logging.getLogger().addHandler(tg_log)
-    tasks.append(asyncio.create_task(tg_log.run()))
-
-    log.info("Бот @%s запущен", app.bot_username)
-    await app.log_event(f"🟢 Бот @{app.bot_username} запущен. Кнопок: {len(app.store.menu)}, "
-                        f"пользователей: {len(app.known_users)}.")
-    try:
+        me = await wait_for_telegram(bot)
+        log.info("бот @%s запущен, куки YouTube: %s", me.username, "есть" if config.cookies else "нет")
+        try:
+            await set_commands(bot, config)
+        except (TelegramNetworkError, TelegramServerError) as exc:
+            log.warning("меню команд не обновлено: %s", exc)
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
-        await app.log_event(f"🔴 Бот @{app.bot_username} остановлен.")
-        logging.getLogger().removeHandler(tg_log)
-        for t in tasks:
-            t.cancel()
-        await app.flush()
-        await app.db.close()
+        await db.close()
         await bot.session.close()
 
 

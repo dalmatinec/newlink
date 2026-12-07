@@ -1,0 +1,8 @@
+[Unit]
+Description=Обновление yt-dlp для музыкального бота
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/music
+ExecStart=/opt/music/.venv/bin/pip install -q -U yt-dlp
+ExecStartPost=/bin/systemctl restart music.service
